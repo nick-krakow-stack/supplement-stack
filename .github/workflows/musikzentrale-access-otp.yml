@@ -1,0 +1,36 @@
+name: Musikzentrale – Access OTP vorbereiten
+on:
+  push:
+    branches: [integration/musikzentrale-backup]
+    paths: [ops/access-otp.request]
+permissions: {contents: read}
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Nur einmal OTP als Access-Anmeldemethode anlegen
+        shell: bash
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ACCOUNT: d8f0c1d7e9e70f806edb067057227cbe
+        run: |
+          set -euo pipefail
+          test -n "${CF_TOKEN:-}"
+          base="https://api.cloudflare.com/client/v4/accounts/$ACCOUNT/access/identity_providers"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          curl -sS -m 30 -H "Authorization: Bearer $CF_TOKEN" "$base" -o "$tmp/ids"
+          if jq -e 'any(.result[]?; .type == "onetimepin")' "$tmp/ids" >/dev/null; then
+            echo "OTP ist bereits eingerichtet; keine Änderung."
+            exit 0
+          fi
+          status="$(curl -sS -m 40 -o "$tmp/result" -w '%{http_code}' \
+            -H "Authorization: Bearer $CF_TOKEN" -H "Content-Type: application/json" \
+            -X POST "$base" --data '{"name":"Musikzentrale One-time PIN","type":"onetimepin","config":{}}')"
+          echo "OTP-Einrichtung HTTP $status"
+          if [[ "$status" != "200" && "$status" != "201" ]] || ! jq -e '.success==true' "$tmp/result" >/dev/null; then
+            jq -r '.errors[]? | "Cloudflare Fehler "+(.code|tostring)+": "+(.message//"")' "$tmp/result" || true
+            exit 1
+          fi
+          echo "OTP-Identity Provider erfolgreich erstellt; bestehende Worker unverändert."
