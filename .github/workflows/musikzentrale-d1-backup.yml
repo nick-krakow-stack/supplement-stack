@@ -1,0 +1,49 @@
+name: Musikzentrale D1 Sicherheitskopie (nur lesend)
+
+on:
+  push:
+    branches:
+      - integration/musikzentrale-backup
+    paths:
+      - ops/musikzentrale-db-backup.request
+
+permissions:
+  contents: read
+
+concurrency:
+  group: musikzentrale-d1-backup
+  cancel-in-progress: false
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Node.js installieren
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Musikzentrale D1 per Cloudflare lesend exportieren
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: d8f0c1d7e9e70f806edb067057227cbe
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ -z "${CLOUDFLARE_API_TOKEN:-}" ]]; then
+            echo "::error::Cloudflare-Token fehlt."; exit 1
+          fi
+          mkdir -p backup
+          npx --yes wrangler@4 d1 export musikzentrale-db --remote --output backup/musikzentrale-db.sql
+          test -s backup/musikzentrale-db.sql
+          sha256sum backup/musikzentrale-db.sql | awk '{print "DB-Export SHA256: "$1}'
+          stat -c "DB-Export: %s Bytes" backup/musikzentrale-db.sql
+          printf 'D1-Export vom produktiven musikzentrale-db. Nur lesend, keine Migrationsausführung. Enthält private Daten: nicht in ein öffentliches Repo committen.\n' > backup/README.txt
+      - name: Verschlossenes privates GitHub-Artefakt (30 Tage)
+        uses: actions/upload-artifact@v4
+        with:
+          name: musikzentrale-d1-backup
+          path: backup/
+          retention-days: 30
+          if-no-files-found: error
