@@ -1,0 +1,77 @@
+name: Musikzentrale Bestandsaufnahme (nur lesend)
+
+on:
+  push:
+    branches:
+      - integration/musikzentrale-backup
+    paths:
+      - ops/musikzentrale.snapshot.request
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: musikzentrale-readonly-snapshot
+  cancel-in-progress: false
+
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Cloudflare-Worker und D1 inventarisieren (keine Änderungen)
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: d8f0c1d7e9e70f806edb067057227cbe
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p backup
+          if [[ -z "${CLOUDFLARE_API_TOKEN:-}" ]]; then
+            echo "::error::Cloudflare-Token in diesem Repository nicht vorhanden."
+            exit 1
+          fi
+          api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          echo "Prüfe Cloudflare-Token (ohne Geheimnis auszugeben) ..."
+          curl --fail --silent --show-error --max-time 25             -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN"             "https://api.cloudflare.com/client/v4/user/tokens/verify"             > backup/token-check.json
+          jq -e '.success == true and .result.status == "active"' backup/token-check.json >/dev/null
+          jq '{success,result:{status:.result.status}}' backup/token-check.json > backup/token-status.json
+          rm backup/token-check.json
+          echo "Frage vorhandene Worker ab ..."
+          curl --fail --silent --show-error --max-time 45             -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN"             "$api/workers/scripts"             > backup/workers-all.json
+          jq -e '.success == true and (.result|type) == "array"' backup/workers-all.json >/dev/null
+          jq '[.result[] | {id,created_on,modified_on}]' backup/workers-all.json > backup/workers-summary.json
+          mapfile -t worker_names < <(jq -r '.result[].id | select(test("musikzentrale|music.?release|music.?central"; "i"))' backup/workers-all.json)
+          rm backup/workers-all.json
+          if (( ${#worker_names[@]} == 0 )); then
+            echo "Keine eindeutig benannte Musikzentrale im Workers-Scripts-Endpunkt gefunden."
+          fi
+          for n in "${worker_names[@]}"; do
+            if [[ ! "$n" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+              echo "Unerwarteter Workername, übersprungen."
+              continue
+            fi
+            echo "Sichere Worker-Skript: $n"
+            curl --fail --silent --show-error --max-time 60               -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN"               -D "backup/$n.headers"               "$api/workers/scripts/$n"               -o "backup/$n.worker-response"
+            # Achtung: ein Worker-Download kann multipart enthalten; Header und rohe Bytes zusammen sichern.
+          done
+          echo "Frage D1-Datenbanken ab ..."
+          if curl --fail --silent --show-error --max-time 45             -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN"             "$api/d1/database?per_page=100" -o backup/d1-list.json; then
+            jq '[.result[]? | {uuid,name,created_at}]' backup/d1-list.json > backup/d1-summary.json
+            rm backup/d1-list.json
+          else
+            echo "D1-Lesezugriff nicht vorhanden; Snapshot der D1-Datenbank weiterhin offen."
+            printf '[]\n' > backup/d1-summary.json
+          fi
+          printf '%s\n' "Sicherung nur lesend; KEIN Worker-Deployment, KEINE Datenbankänderung." > backup/README.txt
+          jq -r '.[] | "Worker: " + .id' backup/workers-summary.json
+          jq -r '.[] | "D1: " + .name' backup/d1-summary.json
+      - name: Nur privates Backup-Artefakt hochladen
+        uses: actions/upload-artifact@v4
+        with:
+          name: musikzentrale-bestandsaufnahme
+          path: backup/
+          retention-days: 7
+          if-no-files-found: error
