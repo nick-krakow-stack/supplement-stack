@@ -66,6 +66,15 @@ jobs:
             printf '[]\n' > backup/d1-summary.json
           fi
           printf '%s\n' "Sicherung nur lesend; KEIN Worker-Deployment, KEINE Datenbankänderung." > backup/README.txt
+          echo "Prüfe Worker-Konfigurations-Metadaten (keine Secrets ausgeben) ..."
+          if curl --fail --silent --show-error --max-time 40 \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "$api/workers/scripts/musikzentrale/settings" -o backup/settings-full.json; then
+            jq '{compatibility_date:.result.compatibility_date, compatibility_flags:.result.compatibility_flags, bindings:[.result.bindings[]? | {name,type,database_id,bucket_name,namespace_id}], placement:.result.placement}' backup/settings-full.json > backup/settings-summary.json
+            rm backup/settings-full.json
+          else
+            printf '{}\\n' > backup/settings-summary.json
+          fi
           jq -r '.[] | "Worker: " + .id' backup/workers-summary.json
           jq -r '.[] | "D1: " + .name' backup/d1-summary.json
       - name: Nur privates Backup-Artefakt hochladen
